@@ -1,0 +1,230 @@
+#include <iostream>
+#include <fstream>
+#include <vector>
+#include <cmath>
+#include <cstdint>
+#include <getopt.h>
+
+using namespace std;
+
+// BMP-related data types
+typedef uint8_t  BYTE;
+typedef uint32_t DWORD;
+typedef int32_t  LONG;
+typedef uint16_t WORD;
+
+#pragma pack(push, 1)
+struct BITMAPFILEHEADER
+{
+    WORD   bfType;
+    DWORD  bfSize;
+    WORD   bfReserved1;
+    WORD   bfReserved2;
+    DWORD  bfOffBits;
+};
+
+struct BITMAPINFOHEADER
+{
+    DWORD  biSize;
+    LONG   biWidth;
+    LONG   biHeight;
+    WORD   biPlanes;
+    WORD   biBitCount;
+    DWORD  biCompression;
+    DWORD  biSizeImage;
+    LONG   biXPelsPerMeter;
+    LONG   biYPelsPerMeter;
+    DWORD  biClrUsed;
+    DWORD  biClrImportant;
+};
+
+struct RGBTRIPLE
+{
+    BYTE  rgbtBlue;
+    BYTE  rgbtGreen;
+    BYTE  rgbtRed;
+};
+#pragma pack(pop)
+
+// Grayscale
+void grayscale(int height, int width, vector<vector<RGBTRIPLE>>& image)
+{
+    for (int i = 0; i < height; i++)
+    {
+        for (int j = 0; j < width; j++)
+        {
+            int avg = round((image[i][j].rgbtBlue + image[i][j].rgbtGreen + image[i][j].rgbtRed) / 3.0);
+            image[i][j].rgbtBlue = avg;
+            image[i][j].rgbtGreen = avg;
+            image[i][j].rgbtRed = avg;
+        }
+    }
+}
+
+// Sepia
+void sepia(int height, int width, vector<vector<RGBTRIPLE>>& image)
+{
+    for (int i = 0; i < height; i++)
+    {
+        for (int j = 0; j < width; j++)
+        {
+            BYTE red = image[i][j].rgbtRed;
+            BYTE green = image[i][j].rgbtGreen;
+            BYTE blue = image[i][j].rgbtBlue;
+
+            int sepiaRed = round(.393 * red + .769 * green + .189 * blue);
+            int sepiaGreen = round(.349 * red + .686 * green + .168 * blue);
+            int sepiaBlue = round(.272 * red + .534 * green + .131 * blue);
+
+            image[i][j].rgbtRed = min(sepiaRed, 255);
+            image[i][j].rgbtGreen = min(sepiaGreen, 255);
+            image[i][j].rgbtBlue = min(sepiaBlue, 255);
+        }
+    }
+}
+
+// Reflect
+void reflect(int height, int width, vector<vector<RGBTRIPLE>>& image)
+{
+    for (int i = 0; i < height; i++)
+    {
+        int left = 0;
+        int right = width - 1;
+
+        while (left < right)
+        {
+            swap(image[i][left], image[i][right]);
+            left++;
+            right--;
+        }
+    }
+}
+
+// Blur
+void blur(int height, int width, vector<vector<RGBTRIPLE>>& image)
+{
+    vector<vector<RGBTRIPLE>> copy = image;
+
+    for (int i = 0; i < height; i++)
+    {
+        for (int j = 0; j < width; j++)
+        {
+            float avgRed = 0, avgGreen = 0, avgBlue = 0;
+            int count = 0;
+
+            for (int h = i - 1; h <= i + 1; h++)
+            {
+                for (int w = j - 1; w <= j + 1; w++)
+                {
+                    if (h >= 0 && w >= 0 && h < height && w < width)
+                    {
+                        avgRed += copy[h][w].rgbtRed;
+                        avgGreen += copy[h][w].rgbtGreen;
+                        avgBlue += copy[h][w].rgbtBlue;
+                        count++;
+                    }
+                }
+            }
+
+            image[i][j].rgbtRed = round(avgRed / count);
+            image[i][j].rgbtGreen = round(avgGreen / count);
+            image[i][j].rgbtBlue = round(avgBlue / count);
+        }
+    }
+}
+
+int main(int argc, char* argv[])
+{
+    char* filters = (char*)"bgrs";
+    char filter = getopt(argc, argv, filters);
+
+    if (filter == '?')
+    {
+        cout << "Invalid filter.\n";
+        return 1;
+    }
+
+    if (getopt(argc, argv, filters) != -1)
+    {
+        cout << "Only one filter allowed.\n";
+        return 2;
+    }
+
+    if (argc != optind + 2)
+    {
+        cout << "Usage: ./filter [flag] infile outfile\n";
+        return 3;
+    }
+
+    char* infile = argv[optind];
+    char* outfile = argv[optind + 1];
+
+    // Open input file
+    ifstream in(infile, ios::binary);
+    if (!in)
+    {
+        cout << "Could not open " << infile << ".\n";
+        return 4;
+    }
+
+    // Open output file
+    ofstream out(outfile, ios::binary);
+    if (!out)
+    {
+        cout << "Could not create " << outfile << ".\n";
+        return 5;
+    }
+
+    BITMAPFILEHEADER bf;
+    BITMAPINFOHEADER bi;
+
+    in.read((char*)&bf, sizeof(bf));
+    in.read((char*)&bi, sizeof(bi));
+
+    if (bf.bfType != 0x4D42 || bf.bfOffBits != 54 || bi.biSize != 40 ||
+        bi.biBitCount != 24 || bi.biCompression != 0)
+    {
+        cout << "Unsupported file format.\n";
+        return 6;
+    }
+
+    int height = abs(bi.biHeight);
+    int width = bi.biWidth;
+
+    vector<vector<RGBTRIPLE>> image(height, vector<RGBTRIPLE>(width));
+
+    int padding = (4 - (width * sizeof(RGBTRIPLE)) % 4) % 4;
+
+    // Read image
+    for (int i = 0; i < height; i++)
+    {
+        in.read((char*)image[i].data(), width * sizeof(RGBTRIPLE));
+        in.ignore(padding);
+    }
+
+    // Apply filter
+    switch (filter)
+    {
+        case 'b': blur(height, width, image); break;
+        case 'g': grayscale(height, width, image); break;
+        case 'r': reflect(height, width, image); break;
+        case 's': sepia(height, width, image); break;
+    }
+
+    out.write((char*)&bf, sizeof(bf));
+    out.write((char*)&bi, sizeof(bi));
+
+    for (int i = 0; i < height; i++)
+    {
+        out.write((char*)image[i].data(), width * sizeof(RGBTRIPLE));
+        for (int k = 0; k < padding; k++)
+        {
+            out.put(0x00);
+        }
+    }
+
+    in.close();
+    out.close();
+
+    return 0;
+}
